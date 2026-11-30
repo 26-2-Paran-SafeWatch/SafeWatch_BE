@@ -109,3 +109,21 @@ CREATE TABLE reports (
 );
 CREATE INDEX idx_reports_event ON reports(event_id);
 CREATE INDEX idx_reports_user  ON reports(user_id);
+
+-- -----------------------------------------------------------------------------
+-- push_subscriptions : 푸시 알림을 받을 곳 (2026-11-30)
+--   사용자 한 명이 여러 기기(폰 앱, 홈 화면 웹앱, PC 브라우저)를 등록할 수 있다.
+--   새 이벤트가 오면 그 장치 주인의 등록된 곳마다 보낸다.
+--   web  : 브라우저 웹 푸시. endpoint 는 푸시 서비스 주소, p256dh·auth 는 내용 암호화용 키
+--   expo : 안드로이드 앱. endpoint 에 Expo 푸시 토큰(ExponentPushToken[...])
+-- -----------------------------------------------------------------------------
+CREATE TABLE push_subscriptions (
+    id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind        TEXT NOT NULL CHECK (kind IN ('web','expo')),
+    endpoint    TEXT NOT NULL UNIQUE,           -- 같은 기기에서 다른 계정으로 로그인하면 주인만 바뀐다
+    p256dh      TEXT,                           -- web 만
+    auth        TEXT,                           -- web 만
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX idx_push_subscriptions_user ON push_subscriptions(user_id);

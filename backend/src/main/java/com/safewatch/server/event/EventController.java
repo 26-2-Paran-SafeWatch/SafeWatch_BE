@@ -2,6 +2,7 @@ package com.safewatch.server.event;
 
 import com.safewatch.server.device.Device;
 import com.safewatch.server.device.DeviceRepository;
+import com.safewatch.server.push.PushService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -37,12 +38,14 @@ public class EventController {
     private final EventRepository eventRepository;
     private final DeviceRepository deviceRepository;
     private final ClipStorage clipStorage;
+    private final PushService pushService;
 
     public EventController(EventRepository eventRepository, DeviceRepository deviceRepository,
-                           ClipStorage clipStorage) {
+                           ClipStorage clipStorage, PushService pushService) {
         this.eventRepository = eventRepository;
         this.deviceRepository = deviceRepository;
         this.clipStorage = clipStorage;
+        this.pushService = pushService;
     }
 
     /**
@@ -109,6 +112,7 @@ public class EventController {
         }
 
         Event saved = eventRepository.save(request.toEntity(deviceId));
+        pushService.notifyNewEvent(saved);   // 장치 주인에게 푸시 (따로 돌아서 이 응답을 늦추지 않음). 재전송(위 200)은 안 보냄
 
         return ResponseEntity
                 .created(ServletUriComponentsBuilder.fromCurrentRequest()

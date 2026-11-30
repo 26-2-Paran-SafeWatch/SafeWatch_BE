@@ -82,6 +82,16 @@ EOF
 
 이 파일이 없으면 서버가 뜨지 않는다. 배포 환경에서는 이 파일 대신 `JWT_SECRET` 환경변수를 쓴다.
 
+웹 푸시를 로컬에서 시험하려면 VAPID 키도 같은 파일에 넣는다(없으면 웹 푸시만 꺼지고 서버는 뜬다). 키는 한 번 컴파일한 뒤 만든다.
+
+```bash
+cd backend && ./gradlew compileJava
+java -cp "build/classes/java/main:$(find ~/.gradle/caches -name 'jjwt-api-0.12.6.jar' | head -1)" com.safewatch.server.push.WebPush
+# 나온 두 값을 backend/config/application.yml 의 safewatch.push.vapid.public-key / private-key 로
+```
+
+배포 서버는 `/opt/safewatch/app.env` 의 `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`(서버 안에서 만들어 넣음, 밖으로 꺼내지 않음).
+
 ### 3. 서버 실행
 
 ```bash
@@ -127,14 +137,16 @@ lsof -nP -iTCP:5432 -sTCP:LISTEN     # DB 포트
 
 컨트롤러에 `/api` 를 직접 쓰지 않는다. 새 컨트롤러를 추가할 때 접두사를 빠뜨릴 수 없으므로 규칙이 갈라지지 않는다.
 
-## API 명세 (13개)
+## API 명세 (15개)
 
 | 분류 | 기능 | Method | URI | 상태 |
 |---|---|---|---|---|
 | 인증 | 회원가입 | POST | `/api/auth/signup` | **구현됨** |
 | 인증 | 로그인 (JWT 발급) | POST | `/api/auth/login` | **구현됨** |
 | 인증 | 내 정보 조회 | GET | `/api/auth/me` | **구현됨** (로그인 필요) |
-| 인증 | FCM 토큰 등록 | POST | `/api/auth/fcm-token` | 미구현 |
+| 푸시 | 웹 푸시 공개 키 | GET | `/api/push/vapid-public-key` | **구현됨** (로그인 필요) |
+| 푸시 | 알림 받을 곳 등록 (웹·앱) | POST | `/api/push/subscriptions` | **구현됨** (로그인 필요) — 명세의 "FCM 토큰 등록" |
+| 푸시 | 알림 받을 곳 해제 (로그아웃) | DELETE | `/api/push/subscriptions` | **구현됨** (로그인 필요) |
 | 이벤트 | 위험 이벤트 업로드 (장치) | POST | `/api/events` | **구현됨** |
 | 이벤트 | 영상 클립 업로드 (장치) | PUT | `/api/events/clip` | **구현됨** |
 | 이벤트 | 위험 이벤트 목록 | GET | `/api/events?since=` | **구현됨** (로그인 필요) |
@@ -434,14 +446,12 @@ users 1──N user_fcm_tokens
 
 ## 다음 할 일
 
-1. **푸시 알림** — 웹앱(홈 화면 설치, 웹 푸시)과 안드로이드 APK(Expo 푸시 → FCM) 동시에. 새 이벤트(주의·높음)를 장치 주인에게
+1. **안드로이드 APK + 앱 푸시** — Expo·Firebase(무료) 계정 후 `expo-notifications` 로 토큰 등록(`kind: expo`). 서버 발송은 이미 됨
 2. **로그인 시도 제한** — 2026-11-09 실제 무차별 대입 시도가 있었다
 3. **장치별 키** — 장치 등록에 키 확인, 그 뒤 장치용 두 주소를 닫는다 (장치 등록·내 장치 이벤트만 보기는 2026-11-30 완료)
-3. 신고 API, FCM 토큰 등록(`user_fcm_tokens`, 푸시와 함께) — Device, Report 엔티티와 엔드포인트
-4. FCM 푸시 — 이벤트 수신 시 해당 장치 소유자에게 발송
-5. DTO / Service 계층 분리, 예외 처리, 유효성 검증
-6. React Native 앱 (별도) — 로그인 → 목록(offline-first) → 상세(영상 + 카카오맵) → 신고
-7. 배포 — AWS EC2 + RDS, `schema.sql` 그대로 적용 가능
+4. 신고 API (`/api/reports`)
+5. 앱 화면 — 지도(카카오맵), 판단 근거 null·긴 소수점 정리, "블러 미처리" 표시
+6. 이용약관·개인정보처리방침 (2주 자동 파기), 스토어 출시 시 계정 삭제
 
 ## 외부 의존
 
@@ -449,6 +459,14 @@ users 1──N user_fcm_tokens
 - **영상 전달 방식 미확정** — 장치가 S3 등에 올리고 URL만 주는지, 서버로 업로드하는지에 따라 `video_url` 처리 방식이 달라진다.
 
 ## 변경 이력
+
+### 2026-11-30 (2) 푸시 알림 — 웹앱(아이폰·안드로이드) 먼저
+- **흐름**: 장치가 새 이벤트를 보냄(201) → 그 장치 주인의 "알림 받을 곳"마다 발송. 웹 = 웹 푸시(`WebPush`), 앱 = Expo 푸시 → FCM(`PushService`). 등급 **주의·높음만**, 재전송(200)은 안 보냄, `@Async` 라 장치 응답을 늦추지 않고 실패해도 업로드는 성공. 끝난 등록(404/410, `DeviceNotRegistered`)은 보내다가 지운다.
+- **웹 푸시 직접 구현**: 대표 자바 라이브러리가 2021년 이후 관리되지 않아 JDK 암호 기능 + jjwt(ES256)로 RFC 8291(암호화)·8292(VAPID) 구현. **RFC 8291 부록 A 시험 벡터와 바이트 단위로 일치**(`WebPushTest`).
+- **SSRF 방지**: 서버가 사용자가 준 주소로 직접 요청하므로 https + 알려진 푸시 서비스(구글·모질라·애플·MS)만 등록. 내부망·http·이름만 비슷한 주소는 400.
+- 새 표 `push_subscriptions`(`backend/migrations/2026-11-30_push_subscriptions.sql`), 설정 `safewatch.push.vapid.*`.
+- 앱(웹): 홈 화면 설치(`public/manifest.json`, 아이콘, `public/index.html`), 서비스 워커 `public/sw.js`, 헤더 `ALERT ON/OFF`(아이폰은 홈 화면에 추가해야 켜짐 — 안내 문구), 알림을 누르면 그 이벤트 상세, 로그아웃하면 이 기기 등록 삭제. 등록 직후 "알림이 켜졌습니다" 확인 알림(처음·주인 바뀔 때만).
+- 검증: 등록 거절 7가지(내부망·http·키 없음·가짜 키·이상한 토큰·종류 오류 400, 토큰 없음 401), 실제 Expo 서버가 가짜 토큰을 `DeviceNotRegistered` 로 돌려줘 자동 삭제. 헤드리스 크롬으로 **실제 FCM 을 거쳐** 확인 알림·위험 알림("⚠ 주의 · 55점 / 사행 운전 · 차선 걸침 — 푸시 시험 차") 수신, 낮음·재전송은 알림 없음, 알림 주소로 상세 열림, 로그아웃 시 구독 삭제. 로컬 8081 → EC2 같은 시험 통과, 시험 데이터 삭제. 운영 VAPID 키는 서버 안에서 만들어 `app.env` 에(밖으로 꺼내지 않음). 백업 `backup-before-push-2026-11-30.sql`, 이전 jar `app.jar.prev`.
 
 ### 2026-11-30
 - **로그인별 이벤트 관리 — 장치 등록.** `GET/POST /api/devices`(`DeviceController`), `Device.registerTo`(주인 없으면 가져오기·내 것이면 이름 변경·남의 것이면 거절). 이벤트 목록·상세·상태 변경은 내 장치 것만(남의 것은 404). 단위 테스트 `DeviceTest` 3개(전체 12개 통과).
