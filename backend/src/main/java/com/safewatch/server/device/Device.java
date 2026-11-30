@@ -13,7 +13,8 @@ import java.util.UUID;
  * 이벤트의 주인은 "그 이벤트를 보낸 장치의 주인"이다. 이벤트에 사용자 id 를 따로 적지 않는다 —
  * 두 곳에 적으면 장치 주인이 바뀔 때 어긋난다. users 1─N devices 1─N events.
  *
- * 장치 하나에 주인은 한 명. 사용자가 앱에서 장치 이름(code)을 입력해 등록한다(DeviceController).
+ * 장치 하나에 주인은 한 명. 사용자가 앱에서 장치 코드를 입력해 등록한다(DeviceController).
+ * 장치 자체는 미리 DB 에 있어야 한다 — 앱에서 모르는 코드를 넣으면 새로 만들지 않고 거절(오타로 빈 장치가 생기지 않게).
  */
 @Entity
 @Table(name = "devices")
@@ -57,6 +58,15 @@ public class Device {
         }
         this.ownerUserId = userId;
         this.name = name;
+        return true;
+    }
+
+    /** 내 장치 등록 해제 — 주인을 비워 다른 계정이 등록할 수 있게. 내 것이 아니면 false. */
+    public boolean releaseFrom(UUID userId) {
+        if (!userId.equals(ownerUserId)) {
+            return false;
+        }
+        this.ownerUserId = null;
         return true;
     }
 }

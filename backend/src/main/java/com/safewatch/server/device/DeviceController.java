@@ -55,26 +55,36 @@ public class DeviceController {
 
     /**
      * 장치 등록.
-     *   201 처음 보는 장치 → 새로 만들어 내 것으로
      *   200 주인 없는 장치를 가져옴 / 이미 내 장치면 이름만 바꿈
+     *   404 모르는 코드 — 새로 만들지 않는다(오타로 빈 장치가 생기던 문제, 2026-11-30)
      *   409 다른 사람이 이미 등록한 장치
      *
+     * 새 라즈베리파이는 devices 에 미리 넣어 둔다(지금은 safewatch-dev-001, safewatch-dummy-001).
      * ponytail: 두 사람이 주인 없는 같은 장치를 동시에 등록하면 늦게 저장한 쪽이 이긴다(밀리초 단위 경합).
      *           장치 키(다음 단계)가 붙으면 장치가 보여주는 키를 알아야 등록되므로 사실상 사라진다.
      */
     @PostMapping
-    public ResponseEntity<DeviceResponse> register(@AuthenticationPrincipal UUID userId,
-                                                   @Valid @RequestBody DeviceRequest request) {
+    public DeviceResponse register(@AuthenticationPrincipal UUID userId, @Valid @RequestBody DeviceRequest request) {
         String name = (request.name() == null || request.name().isBlank()) ? request.code() : request.name().trim();
+        Device device = deviceRepository.findByCode(request.code())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "등록되지 않은 장치 코드입니다. 라즈베리파이 설정의 device_id 를 확인해 주세요"));
+        if (!device.registerTo(userId, name)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 다른 사용자가 등록한 장치입니다");
+        }
+        return DeviceResponse.from(deviceRepository.save(device));
+    }
 
-        return deviceRepository.findByCode(request.code())
-                .map(device -> {
-                    if (!device.registerTo(userId, name)) {
-                        throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 다른 사용자가 등록한 장치입니다");
-                    }
-                    return ResponseEntity.ok(DeviceResponse.from(deviceRepository.save(device)));
-                })
-                .orElseGet(() -> ResponseEntity.status(HttpStatus.CREATED)
-                        .body(DeviceResponse.from(deviceRepository.save(new Device(request.code(), name, userId)))));
+    /**
+     * 등록 해제 — 그 장치의 이벤트가 내 목록에서 빠지고 알림도 오지 않는다. 장치와 이벤트는 지우지 않는다(다시 등록하면 보임).
+     * 남의 장치·없는 장치는 404.
+     */
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> release(@AuthenticationPrincipal UUID userId, @PathVariable UUID id) {
+        Device device = deviceRepository.findById(id)
+                .filter(d -> d.releaseFrom(userId))
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "내 장치가 아닙니다"));
+        deviceRepository.save(device);
+        return ResponseEntity.noContent().build();
     }
 }

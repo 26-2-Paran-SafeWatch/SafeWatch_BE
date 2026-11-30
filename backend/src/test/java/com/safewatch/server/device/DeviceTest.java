@@ -29,6 +29,16 @@ class DeviceTest {
     }
 
     @Test
+    void 해제는_내_장치만_되고_주인이_비면_다른_사람이_등록할_수_있다() {
+        Device d = new Device("safewatch-dev-001", "내 차", me);
+        assertFalse(d.releaseFrom(other));        // 남이 해제 못 함
+        assertEquals(me, d.getOwnerUserId());
+        assertTrue(d.releaseFrom(me));
+        assertNull(d.getOwnerUserId());
+        assertTrue(d.registerTo(other, "새 주인"));
+    }
+
+    @Test
     void 남의_장치는_거절하고_아무것도_안_바뀐다() {
         Device d = new Device("safewatch-dev-001", "남의 차", other);
         assertFalse(d.registerTo(me, "뺏은 차"));
