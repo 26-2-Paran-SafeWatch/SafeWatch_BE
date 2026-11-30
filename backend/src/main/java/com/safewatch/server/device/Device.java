@@ -10,8 +10,10 @@ import java.util.UUID;
 /**
  * 차량에 달린 SafeWatch 장치(라즈베리파이).
  *
- * 지금은 이벤트가 들어올 때 "어느 장치인가"를 찾는 데만 쓴다. 장치 등록 API(/devices)는 아직 없어서
- * 장치는 DB 에 직접 넣는다(seed.sql).
+ * 이벤트의 주인은 "그 이벤트를 보낸 장치의 주인"이다. 이벤트에 사용자 id 를 따로 적지 않는다 —
+ * 두 곳에 적으면 장치 주인이 바뀔 때 어긋난다. users 1─N devices 1─N events.
+ *
+ * 장치 하나에 주인은 한 명. 사용자가 앱에서 장치 이름(code)을 입력해 등록한다(DeviceController).
  */
 @Entity
 @Table(name = "devices")
@@ -32,4 +34,29 @@ public class Device {
 
     @Column(name = "registered_at")
     private OffsetDateTime registeredAt;
+
+    /** 아직 서버가 모르는 장치를 처음 등록할 때. */
+    public Device(String code, String name, UUID ownerUserId) {
+        this.id = UUID.randomUUID();
+        this.code = code;
+        this.name = name;
+        this.ownerUserId = ownerUserId;
+        this.registeredAt = OffsetDateTime.now();
+    }
+
+    /**
+     * 이 장치를 userId 의 것으로 등록한다. 주인이 없으면 가져오고, 이미 내 것이면 이름만 바꾼다.
+     * 다른 사람의 장치면 아무것도 바꾸지 않고 false.
+     */
+    public boolean registerTo(UUID userId, String name) {
+        if (ownerUserId != null && !ownerUserId.equals(userId)) {
+            return false;
+        }
+        if (ownerUserId == null) {
+            this.registeredAt = OffsetDateTime.now();
+        }
+        this.ownerUserId = userId;
+        this.name = name;
+        return true;
+    }
 }

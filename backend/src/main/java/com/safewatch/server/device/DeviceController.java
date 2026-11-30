@@ -1,0 +1,80 @@
+package com.safewatch.server.device;
+
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * 내 장치 — 로그인한 사용자가 자기 차의 장치를 등록하고 목록을 본다. 실제 주소는 /api/devices.
+ *
+ * 등록하면 그 장치가 보낸 이벤트(등록 전에 보낸 것 포함)가 내 목록에 보인다.
+ */
+@RestController
+@RequestMapping("/devices")
+public class DeviceController {
+
+    public record DeviceRequest(
+            /** 장치 이름. 라즈베리파이 설정의 device_id 와 같아야 한다 (예: safewatch-dev-001). */
+            @NotBlank(message = "장치 코드를 입력해 주세요")
+            @Size(max = 64, message = "장치 코드는 64자 이하입니다")
+            @Pattern(regexp = "[a-z0-9-]+", message = "장치 코드는 영어 소문자·숫자·- 만 씁니다 (예: safewatch-dev-001)")
+            String code,
+            /** 앱에 보일 이름 (예: 내 차). 비우면 코드를 그대로 쓴다. */
+            @Size(max = 40, message = "이름은 40자 이하입니다")
+            String name) {
+    }
+
+    /** 장치 정보. 주인 id 는 내보내지 않는다(어차피 나). */
+    public record DeviceResponse(UUID id, String code, String name, OffsetDateTime registeredAt) {
+        static DeviceResponse from(Device d) {
+            return new DeviceResponse(d.getId(), d.getCode(), d.getName(), d.getRegisteredAt());
+        }
+    }
+
+    private final DeviceRepository deviceRepository;
+
+    public DeviceController(DeviceRepository deviceRepository) {
+        this.deviceRepository = deviceRepository;
+    }
+
+    @GetMapping
+    public List<DeviceResponse> myDevices(@AuthenticationPrincipal UUID userId) {
+        return deviceRepository.findByOwnerUserIdOrderByRegisteredAtAsc(userId).stream()
+                .map(DeviceResponse::from).toList();
+    }
+
+    /**
+     * 장치 등록.
+     *   201 처음 보는 장치 → 새로 만들어 내 것으로
+     *   200 주인 없는 장치를 가져옴 / 이미 내 장치면 이름만 바꿈
+     *   409 다른 사람이 이미 등록한 장치
+     *
+     * ponytail: 두 사람이 주인 없는 같은 장치를 동시에 등록하면 늦게 저장한 쪽이 이긴다(밀리초 단위 경합).
+     *           장치 키(다음 단계)가 붙으면 장치가 보여주는 키를 알아야 등록되므로 사실상 사라진다.
+     */
+    @PostMapping
+    public ResponseEntity<DeviceResponse> register(@AuthenticationPrincipal UUID userId,
+                                                   @Valid @RequestBody DeviceRequest request) {
+        String name = (request.name() == null || request.name().isBlank()) ? request.code() : request.name().trim();
+
+        return deviceRepository.findByCode(request.code())
+                .map(device -> {
+                    if (!device.registerTo(userId, name)) {
+                        throw new ResponseStatusException(HttpStatus.CONFLICT, "이미 다른 사용자가 등록한 장치입니다");
+                    }
+                    return ResponseEntity.ok(DeviceResponse.from(deviceRepository.save(device)));
+                })
+                .orElseGet(() -> ResponseEntity.status(HttpStatus.CREATED)
+                        .body(DeviceResponse.from(deviceRepository.save(new Device(request.code(), name, userId)))));
+    }
+}

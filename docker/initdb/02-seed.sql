@@ -8,11 +8,12 @@ INSERT INTO users (id, email, password_hash, display_name) VALUES
   ('11111111-1111-1111-1111-111111111111', 'mingyu@ajou.ac.kr', 'HASHED_pw_1', '주민규'),
   ('22222222-2222-2222-2222-222222222222', 'test@ajou.ac.kr',   'HASHED_pw_2', '테스트유저');
 
--- 장치 2대 (민규가 1호, 2호 소유)
+-- 장치 2대 — 주인 없음. 실제 계정이 앱에서 장치 코드를 입력해 등록하면 그 사람 것이 된다(2026-11-27).
+--   (위 시드 사용자는 비밀번호 해시가 가짜라 로그인할 수 없어서, 주인으로 두면 아무도 이벤트를 못 본다)
 --   code 는 AI 쪽 기본값에 맞췄다: configs/default.yaml 의 device_id, scripts/generate_dummy_event.py 의 --device-id
 INSERT INTO devices (id, name, code, owner_user_id) VALUES
-  ('aaaaaaaa-0000-0000-0000-000000000001', '민규 차량 1호', 'safewatch-dev-001',   '11111111-1111-1111-1111-111111111111'),
-  ('aaaaaaaa-0000-0000-0000-000000000002', '민규 차량 2호', 'safewatch-dummy-001', '11111111-1111-1111-1111-111111111111');
+  ('aaaaaaaa-0000-0000-0000-000000000001', '차량 1호', 'safewatch-dev-001',   NULL),
+  ('aaaaaaaa-0000-0000-0000-000000000002', '차량 2호', 'safewatch-dummy-001', NULL);
 
 -- 위험 이벤트 (AI 이벤트 스키마 형식. 영상은 아직 전송 방식이 미정이라 클립 정보만 있다)
 INSERT INTO events

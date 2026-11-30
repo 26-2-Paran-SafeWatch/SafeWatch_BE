@@ -7,6 +7,7 @@ import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
@@ -45,24 +46,30 @@ public class EventController {
     }
 
     /**
-     * 목록 조회. since 를 주면 그 시각 이후에 수신한 것만 돌려준다(앱 증분 동기화용).
+     * 목록 조회 — 내 장치들이 보낸 이벤트만. since 를 주면 그 시각 이후에 수신한 것만 돌려준다(앱 증분 동기화용).
      */
     @GetMapping
     public List<EventResponse> getEvents(
+            @AuthenticationPrincipal UUID userId,
             @RequestParam(required = false)
             @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) OffsetDateTime since) {
 
+        List<UUID> myDevices = deviceRepository.findByOwnerUserIdOrderByRegisteredAtAsc(userId).stream()
+                .map(Device::getId).toList();
+        if (myDevices.isEmpty()) {
+            return List.of();   // 장치를 아직 등록 안 함
+        }
         List<Event> events = (since == null)
-                ? eventRepository.findAllByOrderByReceivedAtDesc()
-                : eventRepository.findByReceivedAtAfterOrderByReceivedAtDesc(since);
+                ? eventRepository.findByDeviceIdInOrderByReceivedAtDesc(myDevices)
+                : eventRepository.findByDeviceIdInAndReceivedAtAfterOrderByReceivedAtDesc(myDevices, since);
 
         return events.stream().map(this::toResponse).toList();
     }
 
     /** 상세 조회. */
     @GetMapping("/{id}")
-    public EventResponse getEvent(@PathVariable UUID id) {
-        return toResponse(findOrThrow(id));
+    public EventResponse getEvent(@AuthenticationPrincipal UUID userId, @PathVariable UUID id) {
+        return toResponse(findMineOrThrow(userId, id));
     }
 
     /**
@@ -72,9 +79,9 @@ public class EventController {
      * 감지 결과(위험도·위치·시각)는 장치가 보낸 사실이라 바꿀 수 없다.
      */
     @PatchMapping("/{id}")
-    public EventResponse updateStatus(@PathVariable UUID id,
+    public EventResponse updateStatus(@AuthenticationPrincipal UUID userId, @PathVariable UUID id,
                                       @Valid @RequestBody EventStatusUpdateRequest request) {
-        Event event = findOrThrow(id);
+        Event event = findMineOrThrow(userId, id);
         String purged = event.changeStatus(request.status());
         Event saved = eventRepository.save(event);
         if (purged != null) {
@@ -165,8 +172,13 @@ public class EventController {
         return EventResponse.from(event, clipStorage.playUrl(event.getVideoKey()));
     }
 
-    private Event findOrThrow(UUID id) {
+    /**
+     * 내 장치의 이벤트만 찾는다. 남의 이벤트도 "없음"(404)으로 답한다 —
+     * 403 을 주면 그 id 의 이벤트가 있다는 사실 자체가 새어 나간다.
+     */
+    private Event findMineOrThrow(UUID userId, UUID id) {
         return eventRepository.findById(id)
+                .filter(e -> deviceRepository.existsByIdAndOwnerUserId(e.getDeviceId(), userId))
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "이벤트를 찾을 수 없습니다: " + id));
     }
