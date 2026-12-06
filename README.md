@@ -137,13 +137,14 @@ lsof -nP -iTCP:5432 -sTCP:LISTEN     # DB 포트
 
 컨트롤러에 `/api` 를 직접 쓰지 않는다. 새 컨트롤러를 추가할 때 접두사를 빠뜨릴 수 없으므로 규칙이 갈라지지 않는다.
 
-## API 명세 (16개)
+## API 명세 (17개)
 
 | 분류 | 기능 | Method | URI | 상태 |
 |---|---|---|---|---|
 | 인증 | 회원가입 | POST | `/api/auth/signup` | **구현됨** |
 | 인증 | 로그인 (JWT 발급) | POST | `/api/auth/login` | **구현됨** |
 | 인증 | 내 정보 조회 | GET | `/api/auth/me` | **구현됨** (로그인 필요) |
+| 인증 | 회원 탈퇴 | DELETE | `/api/auth/me` | **구현됨** (로그인 필요) — 계정·내 장치의 이벤트·영상·신고 기록·푸시 등록 삭제, 장치 등록 해제 |
 | 푸시 | 웹 푸시 공개 키 | GET | `/api/push/vapid-public-key` | **구현됨** (로그인 필요) |
 | 푸시 | 알림 받을 곳 등록 (웹·앱) | POST | `/api/push/subscriptions` | **구현됨** (로그인 필요) — 명세의 "FCM 토큰 등록" |
 | 푸시 | 알림 받을 곳 해제 (로그아웃) | DELETE | `/api/push/subscriptions` | **구현됨** (로그인 필요) |
@@ -155,8 +156,8 @@ lsof -nP -iTCP:5432 -sTCP:LISTEN     # DB 포트
 | 장치 | 내 장치 목록 | GET | `/api/devices` | **구현됨** (로그인 필요) |
 | 장치 | 장치 등록 | POST | `/api/devices` | **구현됨** (로그인 필요) |
 | 장치 | 장치 등록 해제 | DELETE | `/api/devices/{id}` | **구현됨** (로그인 필요) |
-| 신고 | 신고 등록 | POST | `/api/reports` | 미구현 |
-| 신고 | 내 신고 목록 | GET | `/api/reports` | 미구현 |
+| 신고 | 신고 등록 | POST | `/api/reports` | **구현됨** (로그인 필요) |
+| 신고 | 내 신고 목록 | GET | `/api/reports` | **구현됨** (로그인 필요) |
 
 로그인하면 JWT 를 받고, 이후 요청은 `Authorization: Bearer <token>` 헤더를 붙인다. 토큰이 없거나 가짜·위조·만료(2시간)면 **401**.
 
@@ -171,10 +172,36 @@ lsof -nP -iTCP:5432 -sTCP:LISTEN     # DB 포트
 | 다른 사람이 등록한 장치 | 409 "이미 다른 사용자가 등록한 장치입니다" |
 | 형식 오류 | 400 |
 
-등록 해제 `DELETE /api/devices/{id}` → 204 (내 장치가 아니면 404). 장치·이벤트는 지우지 않고 주인만 비운다 — 목록에서 빠지고 알림이 멈춘다.
+등록 해제 `DELETE /api/devices/{id}` → 204 (내 장치가 아니면 404). 주인을 비우고 **그 장치가 보낸 이벤트·영상(S3)을 지운다**(2026-12-06, `EventCleanup`). 전에는 남겨 뒀는데, 그러면 그 장치를 다음에 등록한 사람에게 앞 주인의 위치·속도 기록이 보였다. 장치 자체는 남아 다른 계정이 등록할 수 있다.
 
-**장치 코드는 라즈베리파이 설정의 `device_id`** 다. 지금 우리 장치는 AI 기본 설정(`ai/configs/default.yaml` 의 `device_id: safewatch-dev-001`)을 그대로 쓰는 **`safewatch-dev-001` 한 대**. 새 장치는 `devices` 에 미리 넣어 둔다(앱에서 만들 수 없음). 장치 하나에 주인은 한 명이고, 지금은 코드만 알면 주인 없는 장치를 가져갈 수 있다 → 장치 키(다음 단계)로 막는다.
-이벤트 업로드와 영상 클립 업로드는 앱이 아니라 **라즈베리파이 장치**가 호출하며, 장치 인증이 붙기 전까지는 토큰 없이 열려 있다.
+**장치 코드는 라즈베리파이 설정의 `device_id`** 다. 지금 우리 장치는 AI 기본 설정(`ai/configs/default.yaml` 의 `device_id: safewatch-dev-001`)을 그대로 쓰는 **`safewatch-dev-001` 한 대**. 새 장치는 `devices` 에 미리 넣어 둔다(앱에서 만들 수 없음). 장치 하나에 주인은 한 명이고, 지금은 코드만 알면 주인 없는 장치를 가져갈 수 있다.
+이벤트 업로드와 영상 클립 업로드는 앱이 아니라 **라즈베리파이 장치**가 호출한다. 로그인 대신 **장치 키**로 확인한다(아래).
+
+### 장치 키 (2026-12-06)
+
+장치 이름(`safewatch-dev-001`)만 알면 누구나 그 차의 이벤트를 꾸며 보내고, 주인에게 가짜 위험 알림을 보낼 수 있었다. 그래서 장치마다 키를 하나 정해 두 업로드 요청에 헤더로 붙인다.
+
+```
+X-Device-Key: <장치 키>          # POST /api/events, PUT /api/events/clip 둘 다
+```
+
+| 장치의 `key_hash` | 키 없음 | 틀린 키 | 맞는 키 |
+|---|---|---|---|
+| 비어 있음 (지금 모든 장치) | 받음 | 받음 | 받음 |
+| 정해 둠 | **401** | **401** | 받음 |
+
+- 서버에는 키 원문이 아니라 **SHA-256 해시**(소문자 16진수 64자, DB CHECK)만 둔다. DB 가 새도 키로 꾸며 보낼 수 없게. 비교는 시간 차이로 키를 추측하지 못하게 `MessageDigest.isEqual`(`Device.acceptsKey`, 단위 테스트 `DeviceTest`).
+- **키가 비어 있는 장치는 예전처럼 받는다** — HW 가 헤더를 붙이기 전에 키를 정하면 실제 업로드가 401 로 막히기 때문이다. HW 가 준비되면 아래 순서로 켠다.
+
+```bash
+# 1) 키 만들기 (내 노트북에서). 원문은 중요자료 폴더에만 두고 HW 에게 따로 전달 — 깃·노션·채팅에 붙이지 않는다
+K=$(openssl rand -hex 24); echo "$K" > ~/Desktop/SafeWatch/중요자료/device-key-safewatch-dev-001.txt
+# 2) HW: 라즈베리파이 환경변수 SAFEWATCH_DEVICE_KEY 에 키를 넣고 두 요청에 X-Device-Key 헤더를 붙인다
+# 3) 서버에 해시만 넣는다 (HW 반영 확인 후)
+H=$(printf %s "$K" | shasum -a 256 | cut -c1-64)
+ssh ... "sudo docker exec safewatch-db psql -U safewatch -d safewatch -c \"update devices set key_hash='$H' where code='safewatch-dev-001'\""
+# 되돌리기: key_hash = null
+```
 
 ### 스키마를 바꿔야 할 때
 
@@ -288,7 +315,7 @@ curl -X PUT "https://safewatch.co.kr/api/events/clip?device_id=safewatch-dev-001
 - DB 에는 S3 파일 이름(`video_key`, `clips/{id}.mp4`)만 둔다. 앱 응답의 `videoUrl` 은 **볼 때마다 만드는 1시간짜리 임시 재생 주소**다(버킷이 비공개라).
 - **파기 때 S3 파일도 지운다** — 무시하면 즉시, 서버가 받은 지 2주 뒤 자동(`VideoRetentionJob`). S3 삭제가 실패해도 15일 규칙이 지운다.
 - 서버 권한: EC2 에 붙인 IAM 역할 `SafeWatchServerRole`(이 버킷 파일 올리기·읽기·지우기만). 서버에 열쇠 파일이 없다. 로컬에서 띄울 때는 `AWS_PROFILE=safewatch` 로 노트북 키를 쓴다(없으면 업로드는 실패하고 재생 주소만 비어 나온다).
-- 포트 80(nginx)으로 보내려면 nginx 업로드 크기 제한을 늘려야 한다. 장치는 8080 으로 보낸다.
+- 장치는 `https://safewatch.co.kr`(nginx, 업로드 50MB)로 보낸다. 8080 은 2026-12-06 닫았다(서버는 127.0.0.1 에서만 듣는다).
 
 ### 목록 / 상세
 
@@ -298,7 +325,20 @@ curl "http://localhost:8080/api/events?since=2026-09-10T00:00:00%2B09:00"   # �
 curl http://localhost:8080/api/events/{id}                         # 상세, 없으면 404
 ```
 
-### 상태 변경 — 앱에서 신고/무시
+### 신고 — 앱에서 (2026-12-06)
+
+```bash
+curl -X POST https://safewatch.co.kr/api/reports -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"eventId": "<이벤트 id>", "memo": "선택"}'
+```
+
+- 신고 기록(`reports`: 누가·언제·메모)이 남고 이벤트가 `reported` 가 된다. 응답은 기록 + 이벤트(앱이 목록을 바로 갱신). 영상은 남는다(2주 뒤 자동 파기).
+- 남의 이벤트·없는 이벤트 404, 같은 이벤트를 다시 신고하면 기존 기록 그대로(201, 하나만).
+- `GET /api/reports` — 내 신고 목록(최근 것부터, 이벤트 포함).
+- "미확인으로 되돌리기"(`PATCH status=new`) 하면 신고 기록도 지운다.
+- 외부 기관(안전신문고 등)으로 넘기지 않는다 — 앱 안의 기록과 증거 보관까지. 이용약관에도 적었다.
+
+### 상태 변경 — 앱에서 무시/되돌리기
 
 ```bash
 curl -X PATCH http://localhost:8080/api/events/{id} \
@@ -328,7 +368,8 @@ curl -X PATCH http://localhost:8080/api/events/{id} \
 - 파기 = `video_url`·`thumb_url` 을 비우고 `video_deleted_at` 에 시각을 남긴다. 응답에는 `videoExpiresAt`(자동 파기 예정)과 `videoDeletedAt` 이 함께 나간다.
 - 기준 시각은 `detected_at` 이 아니라 `received_at` 이다. 장치 시계가 틀리면 받자마자 파기되는 사고를 막기 위해서다.
 - 보관 기간은 `Event.VIDEO_RETENTION` 한 곳에만 있다. 이용약관에 적을 값이므로 바꿀 때는 약관도 같이 고친다.
-- **한계:** DB 의 주소만 지운다. 실제 파일은 저장소(미정)에 남으므로 저장소가 정해지면 `Event.purgeVideo()` 에 파일 삭제를 붙여야 한다.
+- S3 파일도 같이 지운다(2026-11-19). 장치 등록 해제·회원 탈퇴 때는 그 장치의 이벤트와 영상을 통째로 지운다(2026-12-06).
+- 이용자에게 알리는 문구는 **이용약관·개인정보처리방침** `https://safewatch.co.kr/terms.html`(`frontend/public/terms.html`). 보관 기간·수집 항목을 바꾸면 이 페이지와 시행일도 고친다.
 - 이유(법적 문제·용량)는 노션 9,10주차 페이지에 정리.
 
 ### 참고
@@ -360,7 +401,7 @@ curl -X POST http://localhost:8080/api/auth/signup \
 
 `SecurityConfig` 는 넣는 순간 **모든 요청을 막는 것이 기본값**이다. 열 곳을 직접 적어야 한다.
 
-현재 열어둔 곳은 회원가입·로그인, 그리고 장치가 부르는 `POST /api/events`·`PUT /api/events/clip` 뿐이다(2026-11-19 인증 2단계). 나머지는 `JwtAuthFilter` 가 토큰에서 꺼낸 사용자가 있어야 통과하고, 없으면 401 이다(스프링 기본값 403 을 `HttpStatusEntryPoint` 로 바꿈). 장치 쪽은 장치 등록과 장치별 키가 붙으면 닫는다.
+현재 열어둔 곳은 회원가입·로그인, 그리고 장치가 부르는 `POST /api/events`·`PUT /api/events/clip` 뿐이다(2026-11-19 인증 2단계). 나머지는 `JwtAuthFilter` 가 토큰에서 꺼낸 사용자가 있어야 통과하고, 없으면 401 이다(스프링 기본값 403 을 `HttpStatusEntryPoint` 로 바꿈). 장치 쪽은 토큰 대신 장치 키(`X-Device-Key`)를 컨트롤러가 확인한다(위 "장치 키").
 
 그리고 **오류 응답 경로도 함께 열어야 한다.**
 
@@ -369,6 +410,38 @@ curl -X POST http://localhost:8080/api/auth/signup \
 ```
 
 404 나 409 같은 응답은 컨트롤러가 직접 만들지 않는다. 예외를 던지면 톰캣이 오류 본문을 만들려고 내부 요청을 한 번 더 보내는데, 이 줄이 없으면 그 내부 요청이 막혀 **원래 만들려던 404 대신 본문 없는 403** 이 나간다.
+
+### 회원 탈퇴 (2026-12-06)
+
+`DELETE /api/auth/me` → 204. 되돌릴 수 없다. 내 장치들이 보낸 이벤트·영상(S3)을 지우고(`EventCleanup`) 계정을 지운다. 나머지는 DB 규칙이 처리한다 — 장치는 주인만 비고(`ON DELETE SET NULL`), 신고 기록·푸시 등록은 같이 지워진다(`ON DELETE CASCADE`). 앱은 맨 아래 "회원 탈퇴"(두 번 눌러야 실행).
+
+### 운영 서버 보안 (2026-12-06)
+
+| 무엇 | 어떻게 |
+|---|---|
+| 8080 닫기 | 보안 그룹에서 8080 규칙 삭제 + `app.env` 의 `SERVER_ADDRESS=127.0.0.1`(서버가 nginx 에게만 열림). 열린 포트는 80(→https)·443·22(내 IP 만) |
+| 로그인 시도 제한 | nginx `limit_req` — `/api/auth/login`·`/api/auth/signup` 은 IP 당 분당 10번(한꺼번에 10번까지), 넘으면 **429**. 앱은 "1분 뒤 다시 시도" 문구 |
+| 접속 기록에 실제 IP | `SERVER_TOMCAT_ACCESSLOG_REQUEST_ATTRIBUTES_ENABLED=true` — 전에는 nginx 를 거친 요청이 전부 127.0.0.1 로 찍혀 누가 무차별 대입했는지 알 수 없었다. 시간 단위도 `(%{ms}T ms)` 로 바로잡음(전에는 마이크로초를 ms 로 표시) |
+| AWS 작업 | 루트 키 대신 IAM 사용자 `safewatch-backend`(EC2·S3 전체, CloudTrail 읽기 — IAM 은 못 바꿈). 노트북 `AWS_PROFILE=safewatch` 가 이 사용자, 루트 키는 `safewatch-root` 로 따로 둠 |
+
+nginx 설정(서버 `/etc/nginx/sites-enabled/safewatch`, 저장소에는 없음 — 바꾸기 전 백업 `/opt/safewatch/nginx-safewatch.bak-2026-12-06`):
+
+```nginx
+limit_req_zone $binary_remote_addr zone=auth:1m rate=10r/m;   # server 블록 밖
+location ~ ^/api/auth/(login|signup)$ {
+    limit_req zone=auth burst=10 nodelay;
+    limit_req_status 429;
+    proxy_pass http://127.0.0.1:8080;   # 나머지 proxy_set_header 는 /api/ 와 같게
+}
+```
+
+SSH 는 IP 한 개(/32)씩만 연다. 새 장소에서 접속이 안 되면:
+
+```bash
+IP=$(curl -s https://checkip.amazonaws.com)
+AWS_PROFILE=safewatch aws ec2 authorize-security-group-ingress --region ap-northeast-2 --group-id sg-06f5dfd9d6c8800e5 \
+  --ip-permissions "IpProtocol=tcp,FromPort=22,ToPort=22,IpRanges=[{CidrIp=$IP/32,Description=laptop-$(date +%F)}]"
+```
 
 ### 오류 사유 문구
 
@@ -385,8 +458,8 @@ Spring Boot 는 기본적으로 오류 메시지를 감춘다. 메시지에 DB �
 표준 라이브러리만 쓰므로 라즈베리파이에 따로 설치할 것이 없다.
 
 ```bash
-python3 device/send_events.py --server http://<서버주소>:8080
-python3 device/send_events.py --server http://<서버주소>:8080 --interval 3 --count 10
+python3 device/send_events.py --server https://safewatch.co.kr
+python3 device/send_events.py --server https://safewatch.co.kr --interval 3 --count 10
 ```
 
 ### 두 종류의 실패를 다르게 처리한다
@@ -425,7 +498,7 @@ users 1──N user_fcm_tokens
 | 테이블 | 주요 컬럼 |
 |---|---|
 | users | id(UUID PK), email(unique), password_hash, display_name, created_at |
-| devices | id(UUID PK), name, code(unique, 장치 이름 = AI 의 device_id), owner_user_id(FK→users), registered_at |
+| devices | id(UUID PK), name, code(unique, 장치 이름 = AI 의 device_id), owner_user_id(FK→users), registered_at, key_hash(장치 키의 SHA-256, 2026-12-06) |
 | events | id(UUID PK), device_id(FK→devices), event_key, detected_at, received_at, risk_score, risk_level, risk_types(배열), indicators·target_vehicle·clip·meta(JSONB), latitude, longitude, speed_kmh, heading, video_url, thumb_url, video_deleted_at, status, created_at. UNIQUE(device_id, event_key) |
 | reports | id(UUID PK), event_id(FK→events), user_id(FK→users), reported_at, memo |
 | user_fcm_tokens | id(UUID PK), user_id(FK→users), token(unique), platform, created_at, updated_at |
@@ -445,16 +518,15 @@ users 1──N user_fcm_tokens
 
 현재 동작에는 지장이 없지만 다음 작업 때 함께 정리할 것들.
 
-- **deviceId가 UUID 그대로 노출** — 앱이 어느 차량인지 알 수 없다. 장치 이름을 함께 내려주도록 변경 필요.
+- **장치 등록이 코드만으로 됨** — 주인 없는 장치는 코드를 아는 누구나 가져갈 수 있다. 장치 키를 켠 뒤 등록할 때도 키를 묻게 바꾼다.
+- **탈퇴한 계정의 토큰** — 탈퇴 후에도 그 토큰은 만료(2시간)까지 형식상 유효하다(목록은 비어 나오고, 장치 등록은 500). 앱은 탈퇴 즉시 토큰을 지운다.
 
 ## 다음 할 일
 
-1. **안드로이드 APK + 앱 푸시** — Expo·Firebase(무료) 계정 후 `expo-notifications` 로 토큰 등록(`kind: expo`). 서버 발송은 이미 됨
-2. **로그인 시도 제한** — 2026-11-09 실제 무차별 대입 시도가 있었다
-3. **장치별 키** — 장치 등록에 키 확인, 그 뒤 장치용 두 주소를 닫는다 (장치 등록·내 장치 이벤트만 보기는 2026-11-30 완료)
-4. 신고 API (`/api/reports`)
-5. 앱 화면 — 지도(카카오맵), 판단 근거 null·긴 소수점 정리, "블러 미처리" 표시
-6. 이용약관·개인정보처리방침 (2주 자동 파기), 스토어 출시 시 계정 삭제
+1. **장치 키 켜기** — HW(강섬희)가 `X-Device-Key` 헤더를 붙이면 `safewatch-dev-001` 에 키 해시를 넣는다(위 "장치 키" 순서). 그다음 장치 등록에도 키 확인
+2. **실기기 확인** — 새 APK 로 앱 푸시·로그인 유지, 아이폰 홈 화면 웹앱 푸시
+3. 이용약관의 운영자 연락처(팀 대표 메일) 채우기
+4. 학기 끝 정리 — 도메인 자동 갱신 끄기, 고정 IP 해제, S3 버킷 삭제, EC2 종료, IAM 사용자 `safewatch-backend` 삭제
 
 ## 외부 의존
 
@@ -462,6 +534,16 @@ users 1──N user_fcm_tokens
 - **영상 전달 방식 미확정** — 장치가 S3 등에 올리고 URL만 주는지, 서버로 업로드하는지에 따라 `video_url` 처리 방식이 달라진다.
 
 ## 변경 이력
+
+### 2026-12-06 남은 일 한꺼번에 — 보안·신고·탈퇴·약관·앱 다듬기
+- **보안.** 8080 닫음(보안 그룹 + 서버가 127.0.0.1 에서만 듣게) — 11/25 이후 실제 장치 요청은 전부 https 로 온 것을 접속 기록으로 확인한 뒤. SSH 허용 목록 정리(지난 IP 9개 삭제, 오늘 쓴 /32 두 개만). 그중 `118.235.0.0/16`(SKT 모바일 대역 6만여 개)은 누가 넣었나 CloudTrail 로 보니 10/22 첫 서버 세팅 때 휴대폰 핫스팟에서 우리가 넣은 것이었다. 로그인·가입 시도 제한(nginx, IP 당 분당 10번 → 429). 접속 기록에 실제 IP. AWS 루트 키 대신 IAM 사용자.
+- **장치 키** `X-Device-Key`(키를 정한 장치만 확인, 지금은 모든 장치가 비어 있어 동작 변화 없음). `backend/migrations/2026-12-06_device_key.sql`.
+- **신고 API** `POST/GET /api/reports`(`report` 패키지). 앱 "신고하기"가 기록을 남긴다. 되돌리면 기록도 삭제.
+- **회원 탈퇴** `DELETE /api/auth/me`, **장치 등록 해제 시 그 장치의 이벤트·영상 삭제**(`EventCleanup`) — 약관을 쓰다가 "해제해도 기록이 남아 다음 주인에게 보인다"는 구멍을 발견해 같이 고쳤다.
+- **이용약관·개인정보처리방침** `https://safewatch.co.kr/terms.html` — 영상 2주 보관·무시 즉시 파기, 수집 항목·보관 기간, 외부로 나가는 정보(AWS·푸시 서비스·카카오맵), 탈퇴 방법. 가입 화면과 앱 맨 아래에서 링크.
+- **앱.** 판단 근거 소수 첫째 자리까지(`3.003133570428143 m/s` → `3 m/s`), 값이 null 인 근거는 숨김, 영상 위 "블러 미처리" 표시, 위치를 누르면 카카오맵(키 없이 링크), 안드로이드 앱 로그인 유지(`expo-secure-store` — 기기 보안 저장소), 영상 오류 때 서명된 주소를 화면에 띄우지 않음.
+- **앱 푸시 준비 끝.** Expo 에 FCM V1 서비스 계정 키 등록(CLI), 새 APK 빌드.
+- 검증: `DeviceTest` 5개(키 해시가 셸 `shasum` 과 같은지 포함, 전체 16개 통과). 로컬 8081 — 키 없음·틀린 키 401·맞는 키 201·클립도 401, DB 가 잘못된 해시 거절, 남의 이벤트 신고 404, 같은 이벤트 재신고 같은 기록, 되돌리면 기록 삭제, 해제 → 이벤트 0, 탈퇴 → 장치 주인 비고 이벤트 0·토큰 401. 헤드리스 크롬 13개 항목(가입 화면 약관 문구, 블러 표시, 반올림, null 숨김, 카카오맵 주소, 신고, 탈퇴 경고·탈퇴 후 소개 화면·토큰 삭제). 운영에서도 시험 장치·계정으로 같은 흐름 확인 후 삭제(실제 장치·이벤트 14건 그대로). 로그인 12번째부터 429 확인. 백업 `/opt/safewatch/backup-before-device-key-2026-12-06.sql`, `app.env.bak-2026-12-06`, `web-backup-2026-12-06`.
 
 ### 2026-11-30 (3) 장치 관리 정리 + 모바일 화면
 - **장치 등록이 헷갈리던 문제.** 실제 장치는 `safewatch-dev-001` 한 대뿐이고 AI 가 같은 JSON(주의 40점)을 보내 "다 똑같아" 보였는데, 화면이 장치 번호(`AAAAAAAA`)만 보여주고 내 장치를 볼 곳이 없어 구분이 안 됐다. 또 아무 코드나 넣으면 빈 장치가 새로 생겼다.

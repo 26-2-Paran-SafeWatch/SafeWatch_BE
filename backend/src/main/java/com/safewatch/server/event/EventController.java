@@ -3,6 +3,7 @@ package com.safewatch.server.event;
 import com.safewatch.server.device.Device;
 import com.safewatch.server.device.DeviceRepository;
 import com.safewatch.server.push.PushService;
+import com.safewatch.server.report.ReportRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.format.annotation.DateTimeFormat;
@@ -32,6 +33,9 @@ import java.util.UUID;
 @RequestMapping("/events")
 public class EventController {
 
+    /** 장치 키 헤더. 키는 장치마다 하나, 라즈베리파이 환경변수 SAFEWATCH_DEVICE_KEY 에 둔다. */
+    static final String DEVICE_KEY = "X-Device-Key";
+
     /** 클립 최대 크기. 15초 클립이 카메라 4Mbps 기준 7~8MB 라 넉넉히 잡았다. */
     private static final long MAX_CLIP_BYTES = 50L * 1024 * 1024;
 
@@ -39,13 +43,15 @@ public class EventController {
     private final DeviceRepository deviceRepository;
     private final ClipStorage clipStorage;
     private final PushService pushService;
+    private final ReportRepository reportRepository;
 
     public EventController(EventRepository eventRepository, DeviceRepository deviceRepository,
-                           ClipStorage clipStorage, PushService pushService) {
+                           ClipStorage clipStorage, PushService pushService, ReportRepository reportRepository) {
         this.eventRepository = eventRepository;
         this.deviceRepository = deviceRepository;
         this.clipStorage = clipStorage;
         this.pushService = pushService;
+        this.reportRepository = reportRepository;
     }
 
     /**
@@ -78,6 +84,8 @@ public class EventController {
     /**
      * 이벤트 처리 상태를 바꾼다. 앱에서 신고/무시 버튼을 눌렀을 때 호출한다.
      *
+     * 앱의 "신고하기"는 기록이 남는 POST /api/reports 를 쓴다. 여기서 reported 로 바꾸면 상태만 바뀐다.
+     *
      * PATCH 를 쓰는 이유는 이벤트 전체를 갈아끼우는 게 아니라 status 한 칸만 고치기 때문이다.
      * 감지 결과(위험도·위치·시각)는 장치가 보낸 사실이라 바꿀 수 없다.
      */
@@ -89,6 +97,9 @@ public class EventController {
         Event saved = eventRepository.save(event);
         if (purged != null) {
             clipStorage.delete(purged);   // 무시 → 영상 파일도 즉시 파기
+        }
+        if (!Event.STATUS_REPORTED.equals(saved.getStatus())) {
+            reportRepository.deleteByEventIdAndUserId(id, userId);   // 신고 취소(되돌리기) → 신고 기록도 지움
         }
         return toResponse(saved);
     }
@@ -103,8 +114,9 @@ public class EventController {
      * 이때 409 를 주면 장치가 실패로 보고 계속 재시도한다. 중복 전송이 안전하도록 이렇게 처리한다.
      */
     @PostMapping
-    public ResponseEntity<EventResponse> createEvent(@Valid @RequestBody EventCreateRequest request) {
-        UUID deviceId = deviceIdOf(request.deviceId());
+    public ResponseEntity<EventResponse> createEvent(@RequestHeader(value = DEVICE_KEY, required = false) String deviceKey,
+                                                     @Valid @RequestBody EventCreateRequest request) {
+        UUID deviceId = deviceIdOf(request.deviceId(), deviceKey);
 
         Optional<Event> existing = eventRepository.findByDeviceIdAndEventKey(deviceId, request.eventId());
         if (existing.isPresent()) {
@@ -138,7 +150,8 @@ public class EventController {
      * ponytail: 영상이 서버를 지나간다. 장치가 많아져 서버 대역폭이 모자라면 S3 임시 업로드 주소(presigned PUT)로 바꾼다.
      */
     @PutMapping(value = "/clip", consumes = "video/mp4")
-    public EventResponse uploadClip(@RequestParam("device_id") String deviceCode,
+    public EventResponse uploadClip(@RequestHeader(value = DEVICE_KEY, required = false) String deviceKey,
+                                    @RequestParam("device_id") String deviceCode,
                                     @RequestParam("event_id") String eventKey,
                                     HttpServletRequest request) throws IOException {
         long length = request.getContentLengthLong();
@@ -149,7 +162,7 @@ public class EventController {
             throw new ResponseStatusException(HttpStatus.CONTENT_TOO_LARGE, "클립은 50MB 이하여야 합니다: " + length + " bytes");
         }
 
-        UUID deviceId = deviceIdOf(deviceCode);
+        UUID deviceId = deviceIdOf(deviceCode, deviceKey);
         Event event = eventRepository.findByDeviceIdAndEventKey(deviceId, eventKey)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "이벤트가 없습니다. 이벤트 JSON 을 먼저 보내야 합니다: " + eventKey));
@@ -164,12 +177,19 @@ public class EventController {
         return toResponse(eventRepository.save(event));
     }
 
-    /** AI 의 device_id 는 장치 이름(예: safewatch-dev-001)이라 서버의 장치 번호로 바꾼다. */
-    private UUID deviceIdOf(String deviceCode) {
-        return deviceRepository.findByCode(deviceCode)
-                .map(Device::getId)
+    /**
+     * AI 의 device_id 는 장치 이름(예: safewatch-dev-001)이라 서버의 장치 번호로 바꾼다.
+     * 키를 정한 장치는 X-Device-Key 가 맞아야 한다 — 장치 이름만 알면 남의 차 이벤트를 꾸며 보내고
+     * 그 주인에게 가짜 위험 알림을 보낼 수 있어서. 틀리면 401(장치 큐는 4xx 면 재시도하지 않음).
+     */
+    private UUID deviceIdOf(String deviceCode, String deviceKey) {
+        Device device = deviceRepository.findByCode(deviceCode)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.BAD_REQUEST, "등록되지 않은 장치입니다: " + deviceCode));
+        if (!device.acceptsKey(deviceKey)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "장치 키가 맞지 않습니다: " + deviceCode);
+        }
+        return device.getId();
     }
 
     private EventResponse toResponse(Event event) {
@@ -181,8 +201,7 @@ public class EventController {
      * 403 을 주면 그 id 의 이벤트가 있다는 사실 자체가 새어 나간다.
      */
     private Event findMineOrThrow(UUID userId, UUID id) {
-        return eventRepository.findById(id)
-                .filter(e -> deviceRepository.existsByIdAndOwnerUserId(e.getDeviceId(), userId))
+        return eventRepository.findMine(id, userId)
                 .orElseThrow(() -> new ResponseStatusException(
                         HttpStatus.NOT_FOUND, "이벤트를 찾을 수 없습니다: " + id));
     }

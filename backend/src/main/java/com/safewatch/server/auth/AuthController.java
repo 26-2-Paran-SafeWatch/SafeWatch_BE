@@ -1,10 +1,14 @@
 package com.safewatch.server.auth;
 
+import com.safewatch.server.device.Device;
+import com.safewatch.server.device.DeviceRepository;
+import com.safewatch.server.event.EventCleanup;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -22,6 +26,8 @@ public class AuthController {
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
     private final JwtProvider jwtProvider;
+    private final DeviceRepository deviceRepository;
+    private final EventCleanup eventCleanup;
 
     /**
      * 계정이 없을 때도 비밀번호를 비교하는 시늉을 하기 위한 가짜 해시.
@@ -31,10 +37,14 @@ public class AuthController {
 
     public AuthController(UserRepository userRepository,
                           PasswordEncoder passwordEncoder,
-                          JwtProvider jwtProvider) {
+                          JwtProvider jwtProvider,
+                          DeviceRepository deviceRepository,
+                          EventCleanup eventCleanup) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtProvider = jwtProvider;
+        this.deviceRepository = deviceRepository;
+        this.eventCleanup = eventCleanup;
         this.dummyHash = passwordEncoder.encode("timing-attack-guard");
     }
 
@@ -116,5 +126,21 @@ public class AuthController {
         return userRepository.findById(userId)
                 .map(UserResponse::from)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "계정을 찾을 수 없습니다"));
+    }
+
+    /**
+     * 회원 탈퇴. 되돌릴 수 없다.
+     *
+     * 내 장치들이 보낸 이벤트와 영상(S3)까지 지운다(EventCleanup — 장치 등록 해제와 같은 이유).
+     * 나머지는 DB 규칙이 처리한다: 장치는 주인만 비워 남고(ON DELETE SET NULL),
+     * 신고 기록·푸시 등록은 계정과 함께 지워진다(ON DELETE CASCADE).
+     */
+    @DeleteMapping("/me")
+    @Transactional
+    public ResponseEntity<Void> deleteMe(@AuthenticationPrincipal UUID userId) {
+        eventCleanup.deleteAllOf(deviceRepository.findByOwnerUserIdOrderByRegisteredAtAsc(userId).stream()
+                .map(Device::getId).toList());
+        userRepository.deleteById(userId);
+        return ResponseEntity.noContent().build();
     }
 }

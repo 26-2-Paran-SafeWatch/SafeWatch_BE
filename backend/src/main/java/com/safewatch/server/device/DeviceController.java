@@ -1,5 +1,6 @@
 package com.safewatch.server.device;
 
+import com.safewatch.server.event.EventCleanup;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -7,6 +8,7 @@ import jakarta.validation.constraints.Size;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -17,7 +19,7 @@ import java.util.UUID;
 /**
  * 내 장치 — 로그인한 사용자가 자기 차의 장치를 등록하고 목록을 본다. 실제 주소는 /api/devices.
  *
- * 등록하면 그 장치가 보낸 이벤트(등록 전에 보낸 것 포함)가 내 목록에 보인다.
+ * 등록하면 그 장치가 보낸 이벤트(등록 전에 보낸 것 포함)가 내 목록에 보인다. 해제하면 그 장치의 이벤트·영상을 지운다.
  */
 @RestController
 @RequestMapping("/devices")
@@ -42,9 +44,11 @@ public class DeviceController {
     }
 
     private final DeviceRepository deviceRepository;
+    private final EventCleanup eventCleanup;
 
-    public DeviceController(DeviceRepository deviceRepository) {
+    public DeviceController(DeviceRepository deviceRepository, EventCleanup eventCleanup) {
         this.deviceRepository = deviceRepository;
+        this.eventCleanup = eventCleanup;
     }
 
     @GetMapping
@@ -76,15 +80,18 @@ public class DeviceController {
     }
 
     /**
-     * 등록 해제 — 그 장치의 이벤트가 내 목록에서 빠지고 알림도 오지 않는다. 장치와 이벤트는 지우지 않는다(다시 등록하면 보임).
-     * 남의 장치·없는 장치는 404.
+     * 등록 해제 — 알림이 멈추고, 그 장치가 보낸 이벤트·영상을 지운다(2026-12-06).
+     * 전에는 남겨 뒀는데, 그러면 이 장치를 다음에 등록한 사람에게 내 차의 위치·속도 기록이 보였다.
+     * 장치 자체는 남는다(다른 사람이 등록할 수 있게). 남의 장치·없는 장치는 404.
      */
     @DeleteMapping("/{id}")
+    @Transactional
     public ResponseEntity<Void> release(@AuthenticationPrincipal UUID userId, @PathVariable UUID id) {
         Device device = deviceRepository.findById(id)
                 .filter(d -> d.releaseFrom(userId))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "내 장치가 아닙니다"));
         deviceRepository.save(device);
+        eventCleanup.deleteAllOf(List.of(device.getId()));
         return ResponseEntity.noContent().build();
     }
 }

@@ -106,8 +106,8 @@ public class SecurityConfig {
                         // /api/auth/me 는 여기 없으므로 아래 규칙에 따라 로그인이 필요하다.
                         .requestMatchers("/api/auth/signup", "/api/auth/login").permitAll()
 
-                        // 라즈베리파이가 부르는 두 곳(이벤트 등록, 영상 업로드)은 아직 열어둔다.
-                        // 장치는 사람처럼 로그인하지 않는다. 장치 등록과 함께 장치별 키로 막을 예정.
+                        // 라즈베리파이가 부르는 두 곳(이벤트 등록, 영상 업로드). 장치는 사람처럼 로그인하지 않으므로
+                        // 토큰 대신 장치 키(X-Device-Key)를 EventController 가 확인한다(키를 정한 장치만, 2026-12-06).
                         .requestMatchers(HttpMethod.POST, "/api/events").permitAll()
                         .requestMatchers(HttpMethod.PUT, "/api/events/clip").permitAll()
 

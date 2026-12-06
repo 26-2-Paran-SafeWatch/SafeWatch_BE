@@ -45,4 +45,17 @@ class DeviceTest {
         assertEquals(other, d.getOwnerUserId());
         assertEquals("남의 차", d.getName());
     }
+
+    @Test
+    void 키를_정한_장치는_맞는_키만_받는다() {
+        Device d = new Device("safewatch-dev-001", "차량", null);
+        assertTrue(d.acceptsKey(null), "키를 아직 안 정한 장치는 키 없이도 받는다");
+        // 셸의 echo -n test-key | shasum -a 256 과 같은 값이어야 README 의 키 발급 절차가 맞다
+        assertEquals("62af8704764faf8ea82fc61ce9c4c3908b6cb97d463a634e9e587d7c885db0ef", Device.sha256Hex("test-key"));
+        org.springframework.test.util.ReflectionTestUtils.setField(d, "keyHash", Device.sha256Hex("test-key"));
+        assertTrue(d.acceptsKey("test-key"));
+        assertFalse(d.acceptsKey("wrong-key"));
+        assertFalse(d.acceptsKey(null));
+        assertFalse(d.acceptsKey(""));
+    }
 }

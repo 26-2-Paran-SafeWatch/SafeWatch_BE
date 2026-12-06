@@ -38,7 +38,8 @@ CREATE TABLE devices (
     name          TEXT NOT NULL,                 -- 예: "민규 차량 1호"
     code          TEXT NOT NULL UNIQUE,          -- 장치가 스스로 부르는 이름. AI 이벤트의 device_id (예: safewatch-dev-001)
     owner_user_id UUID REFERENCES users(id) ON DELETE SET NULL,  -- 주인이 탈퇴해도 장치는 남김
-    registered_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    registered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    key_hash      TEXT CHECK (key_hash ~ '^[0-9a-f]{64}$')    -- 장치 키의 SHA-256. null 이면 키 없이 받음 (2026-12-06)
 );
 CREATE INDEX idx_devices_owner ON devices(owner_user_id);
 

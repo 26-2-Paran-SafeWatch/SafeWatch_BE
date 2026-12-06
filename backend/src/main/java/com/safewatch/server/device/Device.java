@@ -4,7 +4,11 @@ import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.OffsetDateTime;
+import java.util.HexFormat;
 import java.util.UUID;
 
 /**
@@ -35,6 +39,14 @@ public class Device {
 
     @Column(name = "registered_at")
     private OffsetDateTime registeredAt;
+
+    /**
+     * 장치 키의 SHA-256(16진수 64자). 키 원문은 장치(라즈베리파이 설정)에만 있고 서버에는 해시만 둔다 —
+     * DB 가 새도 키로 이벤트를 꾸며 보낼 수 없게.
+     * null 이면 아직 키를 정하지 않은 장치라 키 없이도 받는다(HW 가 키를 붙이기 전까지의 이행 기간).
+     */
+    @Column(name = "key_hash")
+    private String keyHash;
 
     /** 아직 서버가 모르는 장치를 처음 등록할 때. */
     public Device(String code, String name, UUID ownerUserId) {
@@ -68,5 +80,24 @@ public class Device {
         }
         this.ownerUserId = null;
         return true;
+    }
+
+    /** 장치가 보낸 키(X-Device-Key)가 맞는가. 키를 정하지 않은 장치는 무엇이든 통과. */
+    public boolean acceptsKey(String key) {
+        if (keyHash == null) {
+            return true;
+        }
+        // 글자 수가 같은 두 해시를 끝까지 비교한다 — 앞에서부터 틀린 곳에서 멈추면 걸린 시간으로 키를 추측할 수 있다
+        return key != null && MessageDigest.isEqual(
+                keyHash.getBytes(StandardCharsets.US_ASCII), sha256Hex(key).getBytes(StandardCharsets.US_ASCII));
+    }
+
+    /** 키 해시 만들기. 새 키를 정할 때도 같은 값(셸: echo -n 키 | shasum -a 256)을 DB 에 넣는다. */
+    static String sha256Hex(String s) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8)));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);   // 모든 자바에 들어 있는 알고리즘이라 일어나지 않는다
+        }
     }
 }
